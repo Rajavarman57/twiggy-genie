@@ -87,10 +87,8 @@ export async function searchRestaurantsAndDishes(
     return { city: profile.city, restaurants: [] };
   }
 
+  const qTrimmed = filters.q?.trim().toLowerCase() ?? "";
   const dishConditions: SQL[] = [];
-  if (filters.q?.trim()) {
-    dishConditions.push(ilike(dishes.name, `%${filters.q.trim()}%`));
-  }
   if (filters.maxPrice !== undefined) {
     dishConditions.push(lte(dishes.price, filters.maxPrice));
   }
@@ -133,7 +131,14 @@ export async function searchRestaurantsAndDishes(
   const results = [];
 
   for (const r of candidateRestaurants) {
-    const rDishes = dishesByRestaurant.get(r.id) ?? [];
+    const restMatchesQuery = qTrimmed.length > 0 && r.name.toLowerCase().includes(qTrimmed);
+    const rawDishes = dishesByRestaurant.get(r.id) ?? [];
+    const rDishes =
+      qTrimmed.length > 0 && !restMatchesQuery
+        ? rawDishes.filter((d) => d.name.toLowerCase().includes(qTrimmed))
+        : rawDishes;
+    if (rDishes.length === 0) continue;
+
     const openNowFlag = isOpenNow(
       { is_open: r.isOpen, open_hours: r.openHours },
       now,

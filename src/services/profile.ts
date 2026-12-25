@@ -132,6 +132,56 @@ export async function tightenSessionConstraints(
   };
 }
 
+/**
+ * Replaces the user's chat max_total budget with a newer budget stated in chat.
+ * Internal Genie app code ONLY — never exposed over MCP or bearer REST routes.
+ * Allergens and diet remain strictly tighten-only.
+ */
+export async function setChatMaxTotal(
+  userId: string,
+  maxTotal: number,
+  deps?: ServiceDeps,
+) {
+  if (!Number.isSafeInteger(maxTotal) || maxTotal <= 0) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      "max_total must be a positive integer.",
+    );
+  }
+  const db = resolveDb(deps);
+  const now = resolveNow(deps);
+  const expiresAt = new Date(now.getTime() + SESSION_CONSTRAINTS_TTL_MS);
+  const existing = await getActiveSessionConstraints(userId, deps);
+  const nextAllergens = existing?.allergens ?? [];
+  const nextDiet = existing?.diet ?? null;
+
+  await db
+    .insert(sessionConstraints)
+    .values({
+      userId,
+      allergens: nextAllergens,
+      diet: nextDiet,
+      maxTotal,
+      expiresAt,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: sessionConstraints.userId,
+      set: {
+        maxTotal,
+        expiresAt,
+        updatedAt: now,
+      },
+    });
+
+  return {
+    allergens: nextAllergens,
+    diet: nextDiet,
+    maxTotal,
+    expiresAt,
+  };
+}
+
 export async function resetSessionConstraints(
   auth: AuthenticatedUser,
   deps?: ServiceDeps,

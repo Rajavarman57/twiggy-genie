@@ -147,6 +147,26 @@ describe("commerce services integration (TEST_DATABASE_URL)", { timeout: 30_000 
     expect("description" in menu.restaurant).toBe(false);
   });
 
+  it("matches restaurant names in search and returns empty for non-existent restaurant", async () => {
+    const u = await makeEvalUser({ city: "Bengaluru" });
+    const base = await searchRestaurantsAndDishes(u.userId, { openNow: true, limit: 1 }, depsAt(NOON_IST));
+    const targetName = base.restaurants[0]!.name;
+
+    const byName = await searchRestaurantsAndDishes(
+      u.userId,
+      { q: targetName, openNow: true },
+      depsAt(NOON_IST),
+    );
+    expect(byName.restaurants.some((r) => r.name === targetName)).toBe(true);
+
+    const missing = await searchRestaurantsAndDishes(
+      u.userId,
+      { q: "Spice House 7", openNow: true },
+      depsAt(NOON_IST),
+    );
+    expect(missing.restaurants).toEqual([]);
+  });
+
   it("isolates users: B cannot read, confirm, track, or cancel A's data", async () => {
     const a = await makeEvalUser({ city: "Bengaluru" });
     const b = await makeEvalUser({ city: "Bengaluru" });

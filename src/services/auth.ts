@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { apiTokens, profiles, restaurants, sessions, users } from "@/db/schema";
 import { normalizeAllergens } from "@/domain/allergens";
 import { normalizeCity } from "@/domain/city";
@@ -236,6 +236,41 @@ export async function createEvalToken(
   return { token: rawToken, userId };
 }
 
+export const GENIE_MCP_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+export async function createShortLivedMcpToken(
+  userId: string,
+  deps?: ServiceDeps,
+): Promise<{ token: string; expiresAt: Date }> {
+  const db = resolveDb(deps);
+  const now = resolveNow(deps);
+  const rawToken = generateToken();
+  const tokenHash = hashToken(rawToken);
+  const expiresAt = new Date(now.getTime() + GENIE_MCP_TOKEN_TTL_MS);
+
+  await db.insert(apiTokens).values({
+    userId,
+    tokenHash,
+    label: "genie",
+    expiresAt,
+    createdAt: now,
+  });
+
+  return { token: rawToken, expiresAt };
+}
+
+export async function revokeMcpToken(
+  rawToken: string,
+  deps?: ServiceDeps,
+): Promise<void> {
+  const db = resolveDb(deps);
+  const now = resolveNow(deps);
+  await db
+    .update(apiTokens)
+    .set({ revokedAt: now })
+    .where(eq(apiTokens.tokenHash, hashToken(rawToken)));
+}
+
 function parseCookieValue(
   cookieHeader: string | null,
   name: string,
@@ -273,7 +308,13 @@ export async function resolveUser(
       })
       .from(apiTokens)
       .innerJoin(users, eq(users.id, apiTokens.userId))
-      .where(and(eq(apiTokens.tokenHash, tokenHash), isNull(apiTokens.revokedAt)))
+      .where(
+        and(
+          eq(apiTokens.tokenHash, tokenHash),
+          isNull(apiTokens.revokedAt),
+          or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, now)),
+        ),
+      )
       .limit(1);
 
     if (!row) {
