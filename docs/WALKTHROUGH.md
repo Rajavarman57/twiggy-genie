@@ -68,8 +68,8 @@
 22. **Why did multi-turn chat ordering need wall-clock timestamps instead of `FIXED_NOW`?**
     - When evals ran with a fixed clock, every row in `chat_messages` shared the exact same `created_at` timestamp, so `ORDER BY created_at DESC` returned rows arbitrarily. `saveMessage()` (`src/services/genie.ts:321`) now uses `new Date()` for chat message ordering and guarantees the current turn's user message is last.
 
-23. **How does the Confirm card avoid trusting LLM text?**
-    - In `src/app/chat/page.tsx`, the confirm card renders `pending.preview`, which comes directly from the real MCP `preview_order` `structuredContent` saved server-side in `pending_confirmations`, never parsed from assistant markdown.
+23. **How does Genie stream reply text token-by-token without trusting LLM text for orders?**
+    - `runGenieTurn()` in `src/services/genie.ts:785` uses AI SDK `streamText()` and emits each `text-delta` immediately via `onEvent({ type: "text", delta })`, which `src/app/chat/page.tsx` appends to `liveText`. Meanwhile, the Confirm card renders `pending.preview` directly from the real MCP `preview_order` `structuredContent`, never parsed from streamed markdown.
 
 24. **How do Web Speech API voice features stay safe?**
     - Voice input (`SpeechRecognition`) in `src/app/chat/page.tsx` only populates the text box transcript and never auto-submits or triggers `confirmPendingOrder`. A spoken `"yes"` still requires the user to submit or click Confirm. Both mic and TTS buttons hide gracefully when unsupported.

@@ -1,8 +1,8 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
-  generateText,
   jsonSchema,
   stepCountIs,
+  streamText,
   tool,
   type LanguageModel,
   type ModelMessage,
@@ -673,8 +673,8 @@ export async function runGenieTurn(options: GenieTurnOptions): Promise<GenieTurn
     "- After calling preview_order, briefly tell the user the preview is ready and ask them to reply 'yes' or click the Confirm button.",
     "- For swaps (e.g. 'swap the paneer for something less spicy'), ALWAYS verify and add the replacement dish FIRST before removing the old dish with add_to_cart(mode='set', quantity=0). If the cart has multiple items that could match a vague reference like 'it', ask ONE clarifying question instead of guessing.",
     "- For edits like 'make it two', use add_to_cart with mode='set' and the new quantity.",
-    "- Never claim an item was added, removed, or ordered unless the tool result confirms ok.",
-    "- If search_restaurants returns 0 restaurants for a specific name, clearly state that no matching restaurant was found in the user's city. Never pretend another restaurant is the one asked for.",
+    "- Never claim an item was added, removed, or ordered unless the tool result confirms ok. NEVER say an order is placed or confirmed.",
+    "- If search_restaurants returns 0 restaurants for a requested dish or restaurant name, say plainly that it is not available in the user's city, then call search_restaurants WITHOUT query (keeping all active diet, allergen, spice, ETA, and budget constraints) and offer up to 3 real available alternatives (dish name, restaurant, price, ETA). Do NOT add anything to the cart until the user picks one, and never present an alternative as the requested dish or restaurant.",
     "- If a tool returns an error (e.g., ALLERGEN_CONFLICT, DIET_CONFLICT, RESTAURANT_CLOSED, MAX_TOTAL_EXCEEDED), explain it clearly and offer safe alternatives.",
     "- Keep replies short, accurate, and grounded in tool outputs.",
   ]
@@ -781,31 +781,43 @@ export async function runGenieTurn(options: GenieTurnOptions): Promise<GenieTurn
       });
     }
 
-    const gen = await withLlmRetry(() =>
-      generateText({
+    await withLlmRetry(async () => {
+      const stream = streamText({
         model,
         system: systemPrompt,
         messages,
         tools,
         stopWhen: stepCountIs(MAX_AGENT_STEPS),
-      }),
-    );
+      });
 
-    assistantText =
-      gen.text.trim() ||
-      (newPending
-        ? `Preview ready for ₹${newPending.preview.total} (ETA ${newPending.preview.eta_minutes}m). Reply "yes" or click Confirm to place your order.`
-        : "I checked your request, please let me know how you would like to proceed.");
+      let streamed = "";
+      for await (const delta of stream.textStream) {
+        if (delta) {
+          streamed += delta;
+          onEvent?.({ type: "text", delta });
+        }
+      }
 
-    usage = {
-      inputTokens: gen.usage?.inputTokens ?? 0,
-      outputTokens: gen.usage?.outputTokens ?? 0,
-      totalTokens: gen.usage?.totalTokens ?? 0,
-    };
+      const finalUsage = await stream.totalUsage;
+      assistantText =
+        streamed.trim() ||
+        (newPending
+          ? `Preview ready for ₹${newPending.preview.total} (ETA ${newPending.preview.eta_minutes}m). Reply "yes" or click Confirm to place your order.`
+          : "I checked your request, please let me know how you would like to proceed.");
+
+      if (!streamed.trim()) {
+        onEvent?.({ type: "text", delta: assistantText });
+      }
+
+      usage = {
+        inputTokens: finalUsage?.inputTokens ?? 0,
+        outputTokens: finalUsage?.outputTokens ?? 0,
+        totalTokens: finalUsage?.totalTokens ?? 0,
+      };
+    });
   });
 
   await saveMessage(userId, chatId, "assistant", assistantText, toolTrace, deps);
-  onEvent?.({ type: "text", delta: assistantText });
 
   const result: GenieTurnResult = {
     chatId,

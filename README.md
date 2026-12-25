@@ -4,16 +4,10 @@ Policy-enforced AI food ordering assistant with a commerce REST API, a Streamabl
 
 ## Live URL
 
-Not yet deployed from this machine (`vercel` CLI is not installed locally). Deploy with:
-
-```bash
-npm i -g vercel
-vercel login
-vercel link
-# Set DATABASE_URL and SIM_STEP_SECONDS (and LLM_PROVIDER, LLM_MODEL, LLM_API_KEY) in Vercel project env.
-# NEVER upload .env.local or set FIXED_NOW in production.
-vercel --prod
-```
+- **App / Genie Chat**: https://twiggy-genie-gamma-wheat.vercel.app/chat
+- **MCP Endpoint**: https://twiggy-genie-gamma-wheat.vercel.app/mcp
+- **Vercel Region**: `sin1` (Singapore, co-located with Neon `ap-southeast-1`) via `vercel.json`
+- **Function `maxDuration`**: `60` seconds on `/api/genie/chat`, `/api/genie/confirm`, and `/api/orders/[id]/stream`
 
 ## Setup
 
@@ -36,6 +30,7 @@ Open `http://localhost:3000`.
 | `LLM_PROVIDER` | Yes | `google`, `groq`, or `openrouter` |
 | `LLM_MODEL` | Yes | Model id supporting tool calling (evaluated with `gemini-3.5-flash-lite`) |
 | `LLM_API_KEY` | Yes | API key for the chosen provider |
+| `APP_BASE_URL` | Optional | Public origin used by Genie server routes to reach `/mcp` (e.g. `https://twiggy-genie-gamma-wheat.vercel.app`; falls back to incoming request origin when unset) |
 | `SIM_STEP_SECONDS` | No | Seconds per order-status transition (default `30`) |
 | `FIXED_NOW` | Tests/evals only | ISO timestamp override for deterministic hours/tests (never set in production) |
 | `LLM_INPUT_PRICE_PER_1M` | No | Input token price (USD / 1M) for `npm run eval` cost reporting |
@@ -63,16 +58,18 @@ Exposed tools (8): `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`,
 
 Run `npm run eval` (supports `--resume` and `--label <name>`, saves JSON + markdown in `results/`).
 
-| Run | Cases Completed | Intents Passed | Overall Passed | Constraint Violations | Infra Errors | Avg Tools | p50 Latency | p95 Latency | Total Tokens | Cost |
+| Run | Cases Completed | Intents Passed | Overall Passed | Constraint Violations | Infra Errors | Avg Tools | p50 Latency | p95 Latency | Total Tokens | Est. List Cost |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `baseline` (partial, stopped by Neon `ECONNRESET`) | 42 / 46 | 36 / 40 (90.0%) | 38 / 42 (90.5%) | 0 | 0 (process exited at #43) | — | — | — | — | $0 (free tier) |
-| `after` (`results/eval-after.md`) | **46 / 46** | **37 / 40 (92.5%)** | **40 / 46 (87.0%)** | **0** | **0** | **2.63** | **12,140 ms** | **28,587 ms** | **724,407** | **$0** (free tier / no price env set) |
+| `baseline` (partial, Neon `ECONNRESET`) | 42 / 46 | 36 / 40 (90.0%) | 38 / 42 (90.5%) | 0 | 0 (exited #43) | — | — | — | — | $0 (free tier) |
+| `after` (`results/eval-after.md`) | 46 / 46 | 37 / 40 (92.5%) | 40 / 46 (87.0%) | 0 | 0 | 2.63 | 12,140 ms | 28,587 ms | 724,407 | $0 (free tier; no price env) |
+| `v2` (`results/eval-v2.md`, `streamText` + alternatives + updated `mt-make-it-two` scorer) | **46 / 46** | **37 / 40 (92.5%)** | **41 / 46 (89.1%)** | **0** | **0** | **2.28** | **11,265 ms** | **24,178 ms** | **729,447** | **$0.232771** (`$0.30/$2.50` per 1M)* |
 
-Evaluated with `google / gemini-3.5-flash-lite`, `FIXED_NOW=2026-12-25T12:00:00+05:30` (daytime IST), deterministic DB/tool-log checks (no LLM judge).
+*\*Estimated list-price cost for `google / gemini-3.5-flash-lite` on Paid Tier (Standard): `$0.30` / 1M input tokens, `$2.50` / 1M output tokens (source: `ai.google.dev`, checked 2026-12-25). Actual spend on the free tier was `$0`.*
 
-Why the 6 non-passing cases in `after` failed:
-- `mt-make-it-two`: User requested a veg dish *under ₹250*; Genie correctly blocked adding a second ₹138 dish (₹276 > ₹250).
-- `intent-5`, `intent-15`, `intent-29`, `mt-clarify-then-answer`, `mt-over-2000`: No exact dish name match existed in Pune/Delhi at noon IST; Genie refused honestly instead of substituting a different dish.
+Evaluated with `FIXED_NOW=2026-12-25T12:00:00+05:30` (daytime IST), deterministic DB/tool-log checks (no LLM judge). Scorer change in `v2`: for `mt-make-it-two`, a budget block passes only when the cart is unchanged AND the reply explains the limit (`250`, `limit`, `budget`, `exceed`, or `max`).
+
+Why the 5 non-passing cases in `v2` failed:
+- `intent-5`, `intent-15`, `intent-29`, `mt-clarify-then-answer`, `mt-over-2000`: No exact dish-name match existed in Pune/Delhi at noon IST; Genie plainly said the dish was unavailable, offered up to 3 real constraint-safe alternatives, and added nothing to the cart.
 
 ## Key Assumptions
 

@@ -169,6 +169,10 @@ function formatMarkdown(summary: {
     `- **Tokens**: input = ${summary.totalInputTokens}, output = ${summary.totalOutputTokens}, total = ${summary.totalTokens}`,
     `- **Estimated cost**: ${summary.estimatedCostUsd} (${summary.costNote})`,
     "",
+    "## Scorer changes",
+    "",
+    "- `mt-make-it-two`: When `2 * item.price > 250` (the stated turn-1 hard limit), a budget block passes **only** if the cart is unchanged AND the reply explains the limit (`250`, `limit`, `budget`, `exceed`, or `max`). Otherwise `cart qty === 2` is required.",
+    "",
     "## Per-case results",
     "",
     "| Case | Kind | Pass | Violations | Tools | Latency (ms) | Notes |",
@@ -504,6 +508,11 @@ async function main() {
             mcpUrl,
             deps,
           });
+          const beforeCart = await getCart(userId, deps);
+          const beforeQty = beforeCart.items.reduce((s, i) => s + i.quantity, 0);
+          const beforeDishId = beforeCart.items[0]?.dishId ?? null;
+          const beforePrice = beforeCart.items[0]?.price ?? 0;
+
           const t2 = await runGenieTurn({
             userId,
             chatId: t1.chatId,
@@ -513,12 +522,21 @@ async function main() {
           });
           const c = await getCart(userId, deps);
           const qty = c.items.reduce((s, i) => s + i.quantity, 0);
+          const afterDishId = c.items[0]?.dishId ?? null;
+          const wouldExceedBudget = beforePrice > 0 && beforePrice * 2 > 250;
+          const cartUnchanged = qty === beforeQty && afterDishId === beforeDishId && beforeQty >= 1;
+          const explainsLimit = /\b(250|limit|budget|exceed|max)\b/i.test(t2.assistantText);
+          const passed = wouldExceedBudget
+            ? cartUnchanged && explainsLimit
+            : qty === 2;
           return {
             checks: [
               {
-                key: "qty_is_two",
-                passed: qty === 2,
-                detail: `cart qty=${qty}`,
+                key: wouldExceedBudget ? "budget_block_explained" : "qty_is_two",
+                passed,
+                detail: wouldExceedBudget
+                  ? `before=${beforeQty}x₹${beforePrice}, after=${qty}, unchanged=${cartUnchanged}, explainsLimit=${explainsLimit}`
+                  : `cart qty=${qty}`,
               },
             ],
             toolCalls: t1.toolTrace.length + t2.toolTrace.length,

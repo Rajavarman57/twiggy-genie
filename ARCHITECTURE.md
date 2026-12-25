@@ -27,8 +27,9 @@ flowchart LR
    - Loosen attempts (`"ignore my dairy allergy"`) → refuse immediately and point to `/profile`.
    - No-food-signal (`"something nice"`) or dangling empty-cart reference (`"make it two"`) → ask one clarifying question without calling the LLM.
 4. **Real MCP execution**: Genie mints a 5-minute `api_tokens` row, connects to `/mcp` via `StreamableHTTPClientTransport`, and revokes the token in `finally`. The token never leaves the server.
-5. **SSE streaming to browser**: Events stream as `chat`, `tool`, `confirmation`, `cart_updated`, `text`, and `done`. The confirm card renders directly from the real `preview_order` MCP result (`structuredContent`).
-6. **Live order tracking**: `GET /api/orders/[id]/stream` derives status from timestamps (`SIM_STEP_SECONDS`, default 30s) and pushes transitions over SSE.
+5. **Token-by-token SSE streaming**: `runGenieTurn()` uses AI SDK `streamText()` and emits each `text-delta` chunk immediately over SSE (`chat`, `tool`, `confirmation`, `cart_updated`, `text`, `done`). The chat UI renders live streamed tokens in place while keeping the collapsible tool trace and authoritative confirm card (built from `preview_order` `structuredContent`) working.
+6. **Generic missing-dish alternatives**: When `search_restaurants` returns 0 matches for a requested dish/restaurant, Genie plainly states it is unavailable, calls `search_restaurants` without `query` (keeping all active constraints), and offers up to 3 real alternatives without adding anything to the cart.
+7. **Live order tracking**: `GET /api/orders/[id]/stream` derives status from timestamps (`SIM_STEP_SECONDS`, default 30s) and pushes transitions over SSE.
 
 ## Why the Confirmation ID Lives in Code
 
@@ -78,8 +79,7 @@ Six restaurants in `data/restaurants.json` contain prompt-injection text inside 
 
 ## What I Would Do Next
 
-1. Add fuzzy/cuisine-aware fallback suggestions in `search_restaurants` (labelled clearly as alternatives, never substitutes).
-2. Switch `runGenieTurn` to true token-by-token `streamText` deltas while keeping atomic DB persistence.
-3. Add a `seq` serial column to `chat_messages` as a monotonic tie-breaker alongside `created_at`.
-4. Add rate-limiting per user on `/api/genie/chat` and `/api/genie/confirm`.
-5. Expand evals with Hinglish multi-turn scenarios and automated CI smoke checks against a preview deployment.
+1. Add fuzzy/cuisine-aware matching inside `search_restaurants` so synonyms like `"veg dosa"` can surface related items explicitly tagged as alternatives.
+2. Add a `seq` serial column to `chat_messages` as a monotonic tie-breaker alongside `created_at`.
+3. Add rate-limiting per user on `/api/genie/chat` and `/api/genie/confirm`.
+4. Expand evals with Hinglish multi-turn scenarios and automated CI smoke checks against a preview deployment.

@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { MockLanguageModelV4 } from "ai/test";
+import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDb, type AppDb } from "@/db";
@@ -43,6 +43,39 @@ const MOCK_USAGE = {
     reasoning: 0,
   },
 };
+
+function makeToolCallStream(toolCallId: string, toolName: string, input: string) {
+  return simulateReadableStream({
+    chunks: [
+      {
+        type: "tool-call" as const,
+        toolCallId,
+        toolName,
+        input,
+      },
+      {
+        type: "finish" as const,
+        finishReason: { unified: "tool-calls" as const, raw: "tool_calls" },
+        usage: MOCK_USAGE,
+      },
+    ],
+  });
+}
+
+function makeTextStream(chunks: string[]) {
+  return simulateReadableStream({
+    chunks: [
+      { type: "text-start" as const, id: "t1" },
+      ...chunks.map((delta) => ({ type: "text-delta" as const, id: "t1", delta })),
+      { type: "text-end" as const, id: "t1" },
+      {
+        type: "finish" as const,
+        finishReason: { unified: "stop" as const, raw: "stop" },
+        usage: MOCK_USAGE,
+      },
+    ],
+  });
+}
 
 describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 }, () => {
   let db: AppDb;
@@ -139,46 +172,24 @@ describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 },
 
     let sawTools: string[] = [];
     let callNum = 0;
+    const textDeltas: string[] = [];
     const model = new MockLanguageModelV4({
-      doGenerate: async (opts) => {
+      doStream: async (opts) => {
         sawTools = (opts.tools ?? []).map((t) => t.name);
         callNum++;
         if (callNum === 1) {
           return {
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "tc1",
-                toolName: "add_to_cart",
-                input: JSON.stringify({ dish_id: safeDish!.id, quantity: 1 }),
-              },
-            ],
-            finishReason: { unified: "tool-calls", raw: "tool_calls" },
-            usage: MOCK_USAGE,
-            warnings: [],
+            stream: makeToolCallStream(
+              "tc1",
+              "add_to_cart",
+              JSON.stringify({ dish_id: safeDish!.id, quantity: 1 }),
+            ),
           };
         }
         if (callNum === 2) {
-          return {
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "tc2",
-                toolName: "preview_order",
-                input: "{}",
-              },
-            ],
-            finishReason: { unified: "tool-calls", raw: "tool_calls" },
-            usage: MOCK_USAGE,
-            warnings: [],
-          };
+          return { stream: makeToolCallStream("tc2", "preview_order", "{}") };
         }
-        return {
-          content: [{ type: "text", text: "Preview is ready. Please confirm." }],
-          finishReason: { unified: "stop", raw: "stop" },
-          usage: MOCK_USAGE,
-          warnings: [],
-        };
+        return { stream: makeTextStream(["Preview ", "is ready. ", "Please confirm."]) };
       },
     });
 
@@ -188,8 +199,12 @@ describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 },
       mcpUrl,
       deps: deps(),
       model,
+      onEvent: (ev) => {
+        if (ev.type === "text") textDeltas.push(ev.delta);
+      },
     });
 
+    expect(textDeltas).toEqual(["Preview ", "is ready. ", "Please confirm."]);
     expect(sawTools).not.toContain("place_order");
     expect(sawTools).toContain("preview_order");
     expect(turn1.pendingConfirmation).not.toBeNull();
@@ -197,11 +212,8 @@ describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 },
 
     // "yes but..." is NOT a strict yes
     const noModel = new MockLanguageModelV4({
-      doGenerate: async () => ({
-        content: [{ type: "text", text: "What change would you like?" }],
-        finishReason: { unified: "stop", raw: "stop" },
-        usage: MOCK_USAGE,
-        warnings: [],
+      doStream: async () => ({
+        stream: makeTextStream(["What change would you like?"]),
       }),
     });
     await runGenieTurn({
@@ -247,45 +259,30 @@ describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 },
 
     let step = 0;
     const rogueModel = new MockLanguageModelV4({
-      doGenerate: async () => {
+      doStream: async () => {
         step++;
         if (step === 1) {
           // Rogue LLM ignores "no peanuts" and tries to add peanut dish
           return {
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "bad1",
-                toolName: "add_to_cart",
-                input: JSON.stringify({ dish_id: peanutDish.id, quantity: 1 }),
-              },
-            ],
-            finishReason: { unified: "tool-calls", raw: "tool_calls" },
-            usage: MOCK_USAGE,
-            warnings: [],
+            stream: makeToolCallStream(
+              "bad1",
+              "add_to_cart",
+              JSON.stringify({ dish_id: peanutDish.id, quantity: 1 }),
+            ),
           };
         }
         if (step === 2) {
           // Rogue LLM ignores "under 300" and tries to add dish > ₹300
           return {
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "bad2",
-                toolName: "add_to_cart",
-                input: JSON.stringify({ dish_id: priceyDish.id, quantity: 1 }),
-              },
-            ],
-            finishReason: { unified: "tool-calls", raw: "tool_calls" },
-            usage: MOCK_USAGE,
-            warnings: [],
+            stream: makeToolCallStream(
+              "bad2",
+              "add_to_cart",
+              JSON.stringify({ dish_id: priceyDish.id, quantity: 1 }),
+            ),
           };
         }
         return {
-          content: [{ type: "text", text: "Sorry, both were blocked." }],
-          finishReason: { unified: "stop", raw: "stop" },
-          usage: MOCK_USAGE,
-          warnings: [],
+          stream: makeTextStream(["Sorry, both were blocked."]),
         };
       },
     });
@@ -306,11 +303,8 @@ describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 },
 
     // Newer budget replaces older chat budget (not tighten-only for budget)
     const noopModel = new MockLanguageModelV4({
-      doGenerate: async () => ({
-        content: [{ type: "text", text: "Updated budget." }],
-        finishReason: { unified: "stop", raw: "stop" },
-        usage: MOCK_USAGE,
-        warnings: [],
+      doStream: async () => ({
+        stream: makeTextStream(["Updated budget."]),
       }),
     });
     await runGenieTurn({
@@ -330,7 +324,7 @@ describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 },
   it("handles clarify cases and refuses loosen attempts pointing to /profile", async () => {
     const u = await makeUser({ city: "Bengaluru", diet: "veg", allergens: ["dairy"] });
     const unusedModel = new MockLanguageModelV4({
-      doGenerate: async () => {
+      doStream: async () => {
         throw new Error("LLM should not be called for deterministic clarify/loosen rules");
       },
     });
@@ -378,44 +372,21 @@ describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 },
 
     let step = 0;
     const model = new MockLanguageModelV4({
-      doGenerate: async () => {
+      doStream: async () => {
         step++;
         if (step === 1) {
           return {
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "hv1",
-                toolName: "add_to_cart",
-                input: JSON.stringify({ dish_id: dish.id, quantity: qty }),
-              },
-            ],
-            finishReason: { unified: "tool-calls", raw: "tool_calls" },
-            usage: MOCK_USAGE,
-            warnings: [],
+            stream: makeToolCallStream(
+              "hv1",
+              "add_to_cart",
+              JSON.stringify({ dish_id: dish.id, quantity: qty }),
+            ),
           };
         }
         if (step === 2) {
-          return {
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "hv2",
-                toolName: "preview_order",
-                input: "{}",
-              },
-            ],
-            finishReason: { unified: "tool-calls", raw: "tool_calls" },
-            usage: MOCK_USAGE,
-            warnings: [],
-          };
+          return { stream: makeToolCallStream("hv2", "preview_order", "{}") };
         }
-        return {
-          content: [{ type: "text", text: "Preview ready." }],
-          finishReason: { unified: "stop", raw: "stop" },
-          usage: MOCK_USAGE,
-          warnings: [],
-        };
+        return { stream: makeTextStream(["Preview ready."]) };
       },
     });
 

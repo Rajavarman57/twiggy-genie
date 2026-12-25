@@ -71,6 +71,7 @@ export default function ChatPage() {
   const [chatId, setChatId] = useState<string | undefined>(undefined);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [liveTools, setLiveTools] = useState<ToolTraceEntry[]>([]);
+  const [liveText, setLiveText] = useState("");
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -178,7 +179,7 @@ export default function ChatPage() {
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, liveTools, pending]);
+  }, [messages, liveTools, liveText, pending]);
 
   async function consumeSse(res: Response) {
     if (!res.body) throw new Error("Empty response stream.");
@@ -229,12 +230,14 @@ export default function ChatPage() {
           void loadUsual();
         } else if (event.type === "text" && event.delta) {
           streamedText += event.delta;
+          setLiveText(streamedText);
         } else if (event.type === "error") {
           setError(event.message ?? "Something went wrong.");
         } else if (event.type === "done" && event.result) {
           setChatId(event.result.chatId);
           setPending(event.result.pendingConfirmation);
           setLiveTools([]);
+          setLiveText("");
           const replyText = event.result.assistantText || streamedText;
           setMessages((prev) => [
             ...prev,
@@ -266,6 +269,7 @@ export default function ChatPage() {
     setError(null);
     setSending(true);
     setLiveTools([]);
+    setLiveText("");
     setMessages((prev) => [
       ...prev,
       { id: `u-${Date.now()}`, role: "user", content: trimmed },
@@ -301,6 +305,7 @@ export default function ChatPage() {
     setError(null);
     setConfirming(true);
     setLiveTools([]);
+    setLiveText("");
     try {
       const res = await fetch("/api/genie/confirm", {
         method: "POST",
@@ -435,9 +440,13 @@ export default function ChatPage() {
 
             {(sending || confirming) && (
               <div className="msg msg-assistant">
-                <div className="muted">
-                  {confirming ? "Confirming order via MCP..." : "Thinking & checking MCP tools..."}
-                </div>
+                {liveText ? (
+                  <div>{liveText}</div>
+                ) : (
+                  <div className="muted">
+                    {confirming ? "Confirming order via MCP..." : "Thinking & checking MCP tools..."}
+                  </div>
+                )}
                 {liveTools.length > 0 && (
                   <details className="tool-trace" open>
                     <summary>{liveTools.length} tool call(s) so far</summary>

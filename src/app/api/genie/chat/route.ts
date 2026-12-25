@@ -17,6 +17,10 @@ const chatRequestSchema = z.object({
 });
 
 function resolveMcpUrl(request: Request): string {
+  const configuredBase = process.env.APP_BASE_URL?.trim().replace(/\/+$/, "");
+  if (configuredBase) {
+    return `${configuredBase}/mcp`;
+  }
   const url = new URL(request.url);
   const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? url.host;
   const proto = request.headers.get("x-forwarded-proto") ?? url.protocol.replace(":", "");
