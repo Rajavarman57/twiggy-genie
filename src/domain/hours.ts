@@ -23,6 +23,7 @@ const kolkataTimeFormatter = new Intl.DateTimeFormat("en-GB", {
 
 /**
  * Injectable clock honouring FIXED_NOW env var for deterministic tests/evals.
+ * FIXED_NOW is ignored when NODE_ENV === "production".
  */
 export function getNow(clock?: () => Date): Date {
   if (clock) {
@@ -32,7 +33,10 @@ export function getNow(clock?: () => Date): Date {
     }
     return value;
   }
-  const fixedNow = process.env.FIXED_NOW?.trim();
+  const fixedNow =
+    process.env.NODE_ENV === "production"
+      ? undefined
+      : process.env.FIXED_NOW?.trim();
   if (fixedNow) {
     const parsed = new Date(fixedNow);
     if (Number.isNaN(parsed.getTime())) {

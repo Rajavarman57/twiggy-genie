@@ -1,16 +1,39 @@
-import { drizzle } from "drizzle-orm/node-postgres";
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "./schema";
 
-const connectionString = process.env.DATABASE_URL;
+export type AppDb = NodePgDatabase<typeof schema>;
 
-if (!connectionString) {
-  throw new Error(
-    "DATABASE_URL is not set. Add it to .env.local before connecting to Postgres.",
-  );
+export function createDb(connectionString: string): {
+  db: AppDb;
+  pool: Pool;
+} {
+  const pool = new Pool({ connectionString });
+  const db = drizzle(pool, { schema });
+  return { db, pool };
 }
 
-const pool = new Pool({ connectionString });
+let cached: { db: AppDb; pool: Pool } | null = null;
 
-export const db = drizzle(pool, { schema });
-export { pool };
+function ensureDefault(): { db: AppDb; pool: Pool } {
+  if (!cached) {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) {
+      throw new Error(
+        "DATABASE_URL is not set. Add it to .env.local before connecting to Postgres.",
+      );
+    }
+    cached = createDb(connectionString);
+  }
+  return cached;
+}
+
+export function getDb(): AppDb {
+  return ensureDefault().db;
+}
+
+export function getPool(): Pool {
+  return ensureDefault().pool;
+}
+
+export { schema };

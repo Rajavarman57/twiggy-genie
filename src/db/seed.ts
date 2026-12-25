@@ -78,7 +78,9 @@ async function seed(): Promise<void> {
     }
   }
 
-  const { db, pool } = await import("./index");
+  const { getDb, getPool } = await import("./index");
+  const db = getDb();
+  const pool = getPool();
 
   try {
     await db.transaction(async (tx) => {

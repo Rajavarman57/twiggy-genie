@@ -204,6 +204,7 @@ export const confirmations = pgTable(
     cartVersion: integer("cart_version").notNull(),
     total: integer("total").notNull(),
     addressSnapshot: text("address_snapshot").notNull(),
+    profileSnapshotHash: text("profile_snapshot_hash").notNull().default(""),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     usedAt: timestamp("used_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -288,6 +289,9 @@ export const sessionConstraints = pgTable(
       .default(sql`'{}'::text[]`),
     diet: dietEnum("diet"),
     maxTotal: integer("max_total"),
+    expiresAt: timestamp("expires_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -298,4 +302,20 @@ export const sessionConstraints = pgTable(
       sql`${table.maxTotal} IS NULL OR ${table.maxTotal} > 0`,
     ),
   ],
+);
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [index("sessions_user_id_idx").on(table.userId)],
 );

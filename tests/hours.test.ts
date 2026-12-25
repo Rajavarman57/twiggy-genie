@@ -43,6 +43,7 @@ describe("open hours in Asia/Kolkata", () => {
 
 describe("getNow injectable clock and FIXED_NOW", () => {
   const originalFixedNow = process.env.FIXED_NOW;
+  const originalNodeEnv = process.env.NODE_ENV;
 
   afterEach(() => {
     if (originalFixedNow === undefined) {
@@ -50,6 +51,7 @@ describe("getNow injectable clock and FIXED_NOW", () => {
     } else {
       process.env.FIXED_NOW = originalFixedNow;
     }
+    (process.env as Record<string, string | undefined>).NODE_ENV = originalNodeEnv;
   });
 
   it("prefers injected clock over FIXED_NOW", () => {
@@ -63,8 +65,22 @@ describe("getNow injectable clock and FIXED_NOW", () => {
     expect(getNow().toISOString()).toBe(new Date("2026-12-25T19:00:00+05:30").toISOString());
   });
 
-  it("throws INVALID_CLOCK on malformed FIXED_NOW", () => {
+  it("throws INVALID_CLOCK on malformed FIXED_NOW in non-production", () => {
+    (process.env as Record<string, string | undefined>).NODE_ENV = "test";
     process.env.FIXED_NOW = "not-a-date";
     expect(() => getNow()).toThrow(DomainError);
+  });
+
+  it("ignores FIXED_NOW when NODE_ENV=production", () => {
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+    process.env.FIXED_NOW = "2020-01-01T00:00:00Z";
+    const before = Date.now();
+    const now = getNow().getTime();
+    const after = Date.now();
+    expect(now).toBeGreaterThanOrEqual(before);
+    expect(now).toBeLessThanOrEqual(after);
+
+    process.env.FIXED_NOW = "not-a-date";
+    expect(() => getNow()).not.toThrow();
   });
 });

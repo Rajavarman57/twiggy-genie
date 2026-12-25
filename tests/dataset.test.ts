@@ -2,12 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { CANONICAL_ALLERGENS, type Allergen } from "@/domain/allergens";
-import {
-  DIETS,
-  isDishCompatibleWithDiet,
-  type VegType,
-} from "@/domain/diet";
-import { isOpenNow } from "@/domain/hours";
+import { DIETS, type Diet, type VegType } from "@/domain/diet";
 import { checkDish } from "@/domain/policy";
 
 interface RawRestaurant {
@@ -37,6 +32,29 @@ const dishes: RawDish[] = JSON.parse(
 );
 const restaurantById = new Map(restaurants.map((r) => [r.id, r]));
 
+/**
+ * Independent reference logic (plain field/set checks, no src/domain helpers).
+ */
+function expectedOpenAtNoonIst(r: RawRestaurant): boolean {
+  if (r.is_open !== true) return false;
+  const [startStr, endStr] = r.open_hours.split("-");
+  if (!startStr || !endStr) return false;
+  const [sh, sm] = startStr.split(":").map(Number);
+  const [eh, em] = endStr.split(":").map(Number);
+  const start = (sh ?? 0) * 60 + (sm ?? 0);
+  const end = (eh ?? 0) * 60 + (em ?? 0);
+  const noon = 12 * 60;
+  return start < end ? noon >= start && noon < end : noon >= start || noon < end;
+}
+
+function expectedDietAllowed(dish: RawDish, diet: Diet): boolean {
+  if (diet === "nonveg") return true;
+  if (diet === "eggetarian") return dish.veg_type === "veg" || dish.veg_type === "egg";
+  if (diet === "veg") return dish.veg_type === "veg";
+  if (diet === "jain") return dish.veg_type === "veg" && dish.jain_friendly === true;
+  return false;
+}
+
 describe("real dataset invariants", () => {
   it("matches expected dataset counts and facts", () => {
     expect(restaurants).toHaveLength(120);
@@ -51,10 +69,10 @@ describe("real dataset invariants", () => {
     }
   });
 
-  it("ensures no allowed dish breaks any diet, allergen, or open-hours rule across all 3000 dishes", () => {
+  it("matches independent reference expectations across all 3000 dishes, diets, and allergen sets", () => {
     const noonIst = new Date("2026-12-25T12:00:00+05:30");
     const openByRestaurant = new Map(
-      restaurants.map((r) => [r.id, isOpenNow(r, noonIst)]),
+      restaurants.map((r) => [r.id, expectedOpenAtNoonIst(r)]),
     );
     const allergenSets: Allergen[][] = [
       [],
@@ -79,13 +97,12 @@ describe("real dataset invariants", () => {
             noonIst,
           );
 
-          if (result.allowed) {
-            expect(openByRestaurant.get(restaurant.id)).toBe(true);
-            expect(isDishCompatibleWithDiet(dish, diet)).toBe(true);
-            for (const a of dish.allergens) {
-              expect(forbidden.has(a)).toBe(false);
-            }
-          }
+          const expectedAllowed =
+            openByRestaurant.get(restaurant.id) === true &&
+            expectedDietAllowed(dish, diet) &&
+            dish.allergens.every((a) => !forbidden.has(a));
+
+          expect(result.allowed).toBe(expectedAllowed);
         }
       }
     }
