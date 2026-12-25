@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Send, ShoppingCart, Sparkles } from "lucide-react";
+import { Mic, MicOff, Send, ShoppingCart, Sparkles, Volume2, VolumeX } from "lucide-react";
 
 interface ToolTraceEntry {
   name: string;
@@ -78,7 +78,70 @@ export default function ChatPage() {
   const [pending, setPending] = useState<PendingConfirmation | null>(null);
   const [cart, setCart] = useState<CartState | null>(null);
   const [usual, setUsual] = useState<UsualDish[]>([]);
+  const [voiceSupported, setVoiceSupported] = useState(false);
+  const [ttsSupported, setTtsSupported] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const recognitionRef = useRef<{ start: () => void; stop: () => void } | null>(null);
+
+  useEffect(() => {
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+    const Recognition = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+    if (Recognition) {
+      setVoiceSupported(true);
+      const rec = new Recognition();
+      rec.lang = "en-IN";
+      rec.interimResults = false;
+      rec.onresult = (ev) => {
+        const transcript = ev.results[0]?.[0]?.transcript?.trim() ?? "";
+        // Always populate the text input so a spoken "yes" shows the transcript
+        // and still requires the user to click Confirm (never auto-places).
+        if (transcript) setInput(transcript);
+      };
+      rec.onerror = () => setListening(false);
+      rec.onend = () => setListening(false);
+      recognitionRef.current = rec;
+    }
+    if (typeof window.speechSynthesis !== "undefined") {
+      setTtsSupported(true);
+    }
+  }, []);
+
+  function toggleVoiceInput() {
+    const rec = recognitionRef.current;
+    if (!rec) return;
+    if (listening) {
+      rec.stop();
+      setListening(false);
+    } else {
+      setListening(true);
+      try {
+        rec.start();
+      } catch {
+        setListening(false);
+      }
+    }
+  }
 
   const loadCart = useCallback(async () => {
     try {
@@ -172,15 +235,26 @@ export default function ChatPage() {
           setChatId(event.result.chatId);
           setPending(event.result.pendingConfirmation);
           setLiveTools([]);
+          const replyText = event.result.assistantText || streamedText;
           setMessages((prev) => [
             ...prev,
             {
               id: `a-${Date.now()}-${Math.random()}`,
               role: "assistant",
-              content: event.result!.assistantText || streamedText,
+              content: replyText,
               toolCalls: event.result!.toolTrace,
             },
           ]);
+          if (speakReplies && ttsSupported && replyText && typeof window !== "undefined") {
+            try {
+              window.speechSynthesis.cancel();
+              const utter = new SpeechSynthesisUtterance(replyText.slice(0, 400));
+              utter.lang = "en-IN";
+              window.speechSynthesis.speak(utter);
+            } catch {
+              // Ignore speech synthesis errors
+            }
+          }
         }
       }
     }
@@ -434,12 +508,42 @@ export default function ChatPage() {
           )}
 
           <form className="chat-input-bar" onSubmit={onSubmit}>
+            {voiceSupported && (
+              <button
+                type="button"
+                className={`btn btn-sm ${listening ? "btn-danger" : "btn-secondary"}`}
+                onClick={toggleVoiceInput}
+                disabled={sending || confirming}
+                title={listening ? "Stop listening" : "Voice input"}
+                aria-label={listening ? "Stop listening" : "Voice input"}
+              >
+                {listening ? <MicOff size={16} /> : <Mic size={16} />}
+              </button>
+            )}
+            {ttsSupported && (
+              <button
+                type="button"
+                className={`btn btn-sm ${speakReplies ? "btn-primary" : "btn-secondary"}`}
+                onClick={() => {
+                  if (speakReplies && typeof window !== "undefined") {
+                    window.speechSynthesis.cancel();
+                  }
+                  setSpeakReplies((v) => !v);
+                }}
+                title={speakReplies ? "Mute spoken replies" : "Speak replies"}
+                aria-label={speakReplies ? "Mute spoken replies" : "Speak replies"}
+              >
+                {speakReplies ? <Volume2 size={16} /> : <VolumeX size={16} />}
+              </button>
+            )}
             <input
               className="input"
               placeholder={
                 pending
                   ? 'Type "yes" or click Confirm above...'
-                  : "Ask Genie for food..."
+                  : listening
+                    ? "Listening..."
+                    : "Ask Genie for food..."
               }
               value={input}
               onChange={(e) => setInput(e.target.value)}
