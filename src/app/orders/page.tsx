@@ -46,25 +46,42 @@ function OrderCard({
 }) {
   useEffect(() => {
     if (order.status === "DELIVERED" || order.status === "CANCELLED") return;
-    const es = new EventSource(`/api/orders/${order.id}/stream`);
-    es.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data) as { status?: string };
-        if (data.status && data.status !== order.status) {
-          onStatusUpdate(order.id, data.status);
+    let active = true;
+    let es: EventSource | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+
+    const connect = () => {
+      if (!active || attempts >= 8) return;
+      attempts += 1;
+      es = new EventSource(`/api/orders/${order.id}/stream`);
+      es.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data) as { status?: string };
+          if (data.status && data.status !== order.status) {
+            onStatusUpdate(order.id, data.status);
+          }
+          if (data.status === "DELIVERED" || data.status === "CANCELLED") {
+            active = false;
+            es?.close();
+          }
+        } catch {
+          // Ignore malformed SSE message
         }
-        if (data.status === "DELIVERED" || data.status === "CANCELLED") {
-          es.close();
+      };
+      es.onerror = () => {
+        es?.close();
+        if (active) {
+          timer = setTimeout(connect, 1500);
         }
-      } catch {
-        // Ignore malformed SSE message
-      }
+      };
     };
-    es.onerror = () => {
-      es.close();
-    };
+
+    connect();
     return () => {
-      es.close();
+      active = false;
+      if (timer) clearTimeout(timer);
+      es?.close();
     };
   }, [order.id, order.status, onStatusUpdate]);
 

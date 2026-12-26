@@ -8,9 +8,10 @@ import { dishes, restaurants, users } from "@/db/schema";
 import { createTwiggyMcpHandler } from "@/mcp/server";
 import { createEvalToken, resolveUser } from "@/services/auth";
 import { getCart } from "@/services/cart";
-import { confirmPendingOrder, runGenieTurn } from "@/services/genie";
+import { confirmPendingOrder, getUsualDishes, runGenieTurn } from "@/services/genie";
 import { listOrders } from "@/services/orders";
-import { getActiveSessionConstraints } from "@/services/profile";
+import { getActiveSessionConstraints, updateProfile } from "@/services/profile";
+import { withLlmRetry } from "@/lib/llm";
 
 function assertSafeTestDatabase(): string {
   const testUrl = process.env.TEST_DATABASE_URL?.trim();
@@ -422,5 +423,134 @@ describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 },
     });
     expect(confirm2.orderPlaced).not.toBeNull();
     expect(await listOrders(u.userId, deps())).toHaveLength(1);
+  });
+
+  it("supports swap (add replacement before removing old), filters 'your usual', and reports clear LLM failure messages", async () => {
+    const u = await makeUser({ city: "Bengaluru", diet: "nonveg", allergens: [] });
+    const blrDishes = await db
+      .select({
+        id: dishes.id,
+        restaurantId: dishes.restaurantId,
+        price: dishes.price,
+        allergens: dishes.allergens,
+        isOpen: restaurants.isOpen,
+      })
+      .from(dishes)
+      .innerJoin(restaurants, eq(restaurants.id, dishes.restaurantId))
+      .where(eq(restaurants.city, "Bengaluru"));
+
+    const dairyDish = blrDishes.find((d) => d.isOpen && d.allergens.includes("dairy"))!;
+    const sameRestAlt = blrDishes.find(
+      (d) => d.isOpen && d.restaurantId === dairyDish.restaurantId && d.id !== dairyDish.id,
+    )!;
+    expect(dairyDish).toBeDefined();
+    expect(sameRestAlt).toBeDefined();
+
+    // Seed cart with dairyDish then swap via mocked LLM: add replacement FIRST, then remove old (qty=0)
+    let callIdx = 0;
+    const swapModel = new MockLanguageModelV4({
+      doStream: async () => {
+        callIdx++;
+        if (callIdx === 1) {
+          return {
+            stream: makeToolCallStream(
+              "sw1",
+              "add_to_cart",
+              JSON.stringify({ dish_id: dairyDish.id, quantity: 1 }),
+            ),
+          };
+        }
+        if (callIdx === 2) {
+          return {
+            stream: makeToolCallStream(
+              "sw2",
+              "add_to_cart",
+              JSON.stringify({ dish_id: sameRestAlt.id, quantity: 1, mode: "add" }),
+            ),
+          };
+        }
+        if (callIdx === 3) {
+          return {
+            stream: makeToolCallStream(
+              "sw3",
+              "add_to_cart",
+              JSON.stringify({ dish_id: dairyDish.id, quantity: 0, mode: "set" }),
+            ),
+          };
+        }
+        return { stream: makeTextStream(["Swapped successfully."]) };
+      },
+    });
+
+    const swapTurn = await runGenieTurn({
+      userId: u.userId,
+      message: "swap the first dish for the alternative",
+      mcpUrl,
+      deps: deps(),
+      model: swapModel,
+    });
+    expect(swapTurn.toolTrace.map((t) => t.name)).toEqual([
+      "add_to_cart",
+      "add_to_cart",
+      "add_to_cart",
+    ]);
+    const afterSwap = await getCart(u.userId, deps());
+    expect(afterSwap.items.map((i) => i.dishId)).toEqual([sameRestAlt.id]);
+
+    // Place an order for dairyDish -> verify 'your usual' returns it, then disappears after adding dairy allergy
+    const usualUser = await makeUser({ city: "Bengaluru", diet: "nonveg", allergens: [] });
+    let uStep = 0;
+    const uModel = new MockLanguageModelV4({
+      doStream: async () => {
+        uStep++;
+        if (uStep === 1) {
+          return {
+            stream: makeToolCallStream(
+              "u1",
+              "add_to_cart",
+              JSON.stringify({ dish_id: dairyDish.id, quantity: 1 }),
+            ),
+          };
+        }
+        if (uStep === 2) {
+          return { stream: makeToolCallStream("u2", "preview_order", "{}") };
+        }
+        return { stream: makeTextStream(["Ready."]) };
+      },
+    });
+    const uPrev = await runGenieTurn({
+      userId: usualUser.userId,
+      message: "order my favorite",
+      mcpUrl,
+      deps: deps(),
+      model: uModel,
+    });
+    await confirmPendingOrder({
+      userId: usualUser.userId,
+      chatId: uPrev.chatId,
+      mcpUrl,
+      deps: deps(),
+    });
+    const usualBefore = await getUsualDishes(usualUser.userId, deps());
+    expect(usualBefore.some((d) => d.dishId === dairyDish.id)).toBe(true);
+
+    await updateProfile(usualUser.userId, { allergens: ["dairy"] }, deps());
+    const usualAfter = await getUsualDishes(usualUser.userId, deps());
+    expect(usualAfter.some((d) => d.dishId === dairyDish.id)).toBe(false);
+
+    // LLM failure message on repeated 429 rate-limit error (bounded attempts)
+    let attempts = 0;
+    await expect(
+      withLlmRetry(
+        async () => {
+          attempts++;
+          const err = new Error("429 Resource exhausted quota exceeded");
+          (err as { statusCode?: number }).statusCode = 429;
+          throw err;
+        },
+        { maxAttempts: 2, baseDelayMs: 5 },
+      ),
+    ).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    expect(attempts).toBe(2);
   });
 });

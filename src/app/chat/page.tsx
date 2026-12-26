@@ -85,6 +85,81 @@ export default function ChatPage() {
   const [speakReplies, setSpeakReplies] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<{ start: () => void; stop: () => void } | null>(null);
+  const orderStreamRef = useRef<{ es: EventSource | null; timer: ReturnType<typeof setTimeout> | null }>({
+    es: null,
+    timer: null,
+  });
+
+  const stopOrderStream = useCallback(() => {
+    if (orderStreamRef.current.timer) {
+      clearTimeout(orderStreamRef.current.timer);
+      orderStreamRef.current.timer = null;
+    }
+    if (orderStreamRef.current.es) {
+      orderStreamRef.current.es.close();
+      orderStreamRef.current.es = null;
+    }
+  }, []);
+
+  const watchOrderInChat = useCallback(
+    (orderId: string, initialStatus: string) => {
+      stopOrderStream();
+      let lastStatus = initialStatus;
+      let attempts = 0;
+
+      const connect = () => {
+        if (attempts >= 8) return;
+        attempts += 1;
+        const es = new EventSource(`/api/orders/${orderId}/stream`);
+        orderStreamRef.current.es = es;
+
+        es.onmessage = (ev) => {
+          try {
+            const data = JSON.parse(ev.data) as { status?: string; etaMinutes?: number };
+            if (!data.status) return;
+            if (data.status !== lastStatus) {
+              lastStatus = data.status;
+              const label = data.status.replaceAll("_", " ");
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: `status-${orderId}-${data.status}-${Date.now()}`,
+                  role: "assistant",
+                  content: `Order update (#${orderId.slice(0, 8)}): ${label}${
+                    data.etaMinutes ? ` • ETA ${data.etaMinutes} min` : ""
+                  }.`,
+                },
+              ]);
+            }
+            if (data.status === "DELIVERED" || data.status === "CANCELLED") {
+              stopOrderStream();
+            }
+          } catch {
+            // Ignore malformed SSE message
+          }
+        };
+
+        es.onerror = () => {
+          es.close();
+          if (orderStreamRef.current.es === es) {
+            orderStreamRef.current.es = null;
+          }
+          if (lastStatus !== "DELIVERED" && lastStatus !== "CANCELLED") {
+            orderStreamRef.current.timer = setTimeout(connect, 1500);
+          }
+        };
+      };
+
+      connect();
+    },
+    [stopOrderStream],
+  );
+
+  useEffect(() => {
+    return () => {
+      stopOrderStream();
+    };
+  }, [stopOrderStream]);
 
   useEffect(() => {
     const win = window as unknown as {
@@ -215,6 +290,7 @@ export default function ChatPage() {
             assistantText: string;
             toolTrace: ToolTraceEntry[];
             pendingConfirmation: PendingConfirmation | null;
+            orderPlaced?: { id?: string; status?: string } | null;
           };
         };
 
@@ -248,6 +324,12 @@ export default function ChatPage() {
               toolCalls: event.result!.toolTrace,
             },
           ]);
+          if (event.result.orderPlaced?.id) {
+            watchOrderInChat(
+              event.result.orderPlaced.id,
+              event.result.orderPlaced.status ?? "PLACED",
+            );
+          }
           if (speakReplies && ttsSupported && replyText && typeof window !== "undefined") {
             try {
               window.speechSynthesis.cancel();
