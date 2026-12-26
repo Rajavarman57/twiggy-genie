@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { withDbReadRetry } from "@/db/retry";
 import { apiTokens, profiles, restaurants, sessions, users } from "@/db/schema";
 import { normalizeAllergens } from "@/domain/allergens";
 import { normalizeCity } from "@/domain/city";
@@ -32,13 +33,15 @@ export async function getCityMeanCoords(
   deps?: ServiceDeps,
 ): Promise<{ lat: number; lng: number }> {
   const db = resolveDb(deps);
-  const [row] = await db
-    .select({
-      lat: sql<number | null>`avg(${restaurants.lat})::double precision`,
-      lng: sql<number | null>`avg(${restaurants.lng})::double precision`,
-    })
-    .from(restaurants)
-    .where(eq(restaurants.city, city));
+  const [row] = await withDbReadRetry(() =>
+    db
+      .select({
+        lat: sql<number | null>`avg(${restaurants.lat})::double precision`,
+        lng: sql<number | null>`avg(${restaurants.lng})::double precision`,
+      })
+      .from(restaurants)
+      .where(eq(restaurants.city, city)),
+  );
 
   if (row?.lat === null || row?.lat === undefined || row?.lng === null || row?.lng === undefined) {
     throw new DomainError(
@@ -301,21 +304,23 @@ export async function resolveUser(
       throw new DomainError("UNAUTHORIZED", "Invalid Authorization header.");
     }
     const tokenHash = hashToken(match[1]);
-    const [row] = await db
-      .select({
-        userId: users.id,
-        isEval: users.isEval,
-      })
-      .from(apiTokens)
-      .innerJoin(users, eq(users.id, apiTokens.userId))
-      .where(
-        and(
-          eq(apiTokens.tokenHash, tokenHash),
-          isNull(apiTokens.revokedAt),
-          or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, now)),
-        ),
-      )
-      .limit(1);
+    const [row] = await withDbReadRetry(() =>
+      db
+        .select({
+          userId: users.id,
+          isEval: users.isEval,
+        })
+        .from(apiTokens)
+        .innerJoin(users, eq(users.id, apiTokens.userId))
+        .where(
+          and(
+            eq(apiTokens.tokenHash, tokenHash),
+            isNull(apiTokens.revokedAt),
+            or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, now)),
+          ),
+        )
+        .limit(1),
+    );
 
     if (!row) {
       throw new DomainError("UNAUTHORIZED", "Invalid or revoked bearer token.");

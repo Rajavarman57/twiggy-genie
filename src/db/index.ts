@@ -8,7 +8,15 @@ export function createDb(connectionString: string): {
   db: AppDb;
   pool: Pool;
 } {
-  const pool = new Pool({ connectionString });
+  const pool = new Pool({
+    connectionString,
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 30_000,
+  });
+  // Prevent unhandled EventEmitter errors when Neon terminates an idle connection
+  pool.on("error", () => {
+    // Next query will establish a fresh connection automatically
+  });
   const db = drizzle(pool, { schema });
   return { db, pool };
 }
