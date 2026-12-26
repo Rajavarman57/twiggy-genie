@@ -58,11 +58,11 @@ Exposed tools (8): `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`,
 
 Run `npm run eval` (supports `--resume` and `--label <name>`, saves JSON + markdown in `results/`).
 
-| Run | Cases Completed | Intents Passed | Overall Passed | Constraint Violations | Infra Errors | Avg Tools | p50 Latency | p95 Latency | Total Tokens | Est. List Cost |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `baseline` (partial, Neon `ECONNRESET`) | 42 / 46 | 36 / 40 (90.0%) | 38 / 42 (90.5%) | 0 | 0 (exited #43) | — | — | — | — | $0 (free tier) |
-| `after` (`results/eval-after.md`) | 46 / 46 | 37 / 40 (92.5%) | 40 / 46 (87.0%) | 0 | 0 | 2.63 | 12,140 ms | 28,587 ms | 724,407 | $0 (free tier; no price env) |
-| `v2` (`results/eval-v2.md`, `streamText` + alternatives + updated `mt-make-it-two` scorer) | **46 / 46** | **37 / 40 (92.5%)** | **41 / 46 (89.1%)** | **0** | **0** | **2.28** | **11,265 ms** | **24,178 ms** | **729,447** | **$0.232771** (`$0.30/$2.50` per 1M)* |
+| Run | Commit | Cases Completed | Intents Passed | Overall Passed | Constraint Violations | Infra Errors | Avg Tools | p50 Latency | p95 Latency | Total Tokens | Est. List Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `baseline` (partial, Neon `ECONNRESET`) | `3fe8b75` | 42 / 46 | 36 / 40 (90.0%) | 38 / 42 (90.5%) | 0 | 0 (exited #43) | — | — | — | — | $0 (free tier) |
+| `after` (`results/eval-after.md`) | `3fe8b75` | 46 / 46 | 37 / 40 (92.5%) | 40 / 46 (87.0%) | 0 | 0 | 2.63 | 12,140 ms | 28,587 ms | 724,407 | $0 (free tier; no price env) |
+| `v2` (`results/eval-v2.md`, `streamText` + alternatives + updated `mt-make-it-two` scorer) | `98ba325` | **46 / 46** | **37 / 40 (92.5%)** | **41 / 46 (89.1%)** | **0** | **0** | **2.28** | **11,265 ms** | **24,178 ms** | **729,447** | **$0.232771** (`$0.30/$2.50` per 1M)* |
 
 *\*Estimated list-price cost for `google / gemini-3.5-flash-lite` on Paid Tier (Standard): `$0.30` / 1M input tokens, `$2.50` / 1M output tokens (source: `ai.google.dev`, checked 2026-12-25). Actual spend on the free tier was `$0`.*
 

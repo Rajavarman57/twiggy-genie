@@ -553,4 +553,117 @@ describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 },
     ).rejects.toMatchObject({ code: "RATE_LIMITED" });
     expect(attempts).toBe(2);
   });
+
+  it("handles empty stream after tool calls without retrying, and uses fallback only before any text or tool call", async () => {
+    const u = await makeUser({ city: "Bengaluru", diet: "nonveg", allergens: [] });
+    const [safeDish] = await db
+      .select({ id: dishes.id })
+      .from(dishes)
+      .innerJoin(restaurants, eq(restaurants.id, dishes.restaurantId))
+      .where(eq(restaurants.city, "Bengaluru"))
+      .limit(1);
+    expect(safeDish).toBeDefined();
+
+    // 1. NoOutputGeneratedError AFTER tool call: must NOT retry, must NOT call fallback, builds reply from tool results
+    let primaryCalls = 0;
+    let fallbackCalls = 0;
+    const primaryNoOutput = new MockLanguageModelV4({
+      doStream: async () => {
+        primaryCalls++;
+        if (primaryCalls === 1) {
+          return {
+            stream: makeToolCallStream(
+              "no1",
+              "add_to_cart",
+              JSON.stringify({ dish_id: safeDish!.id, quantity: 1 }),
+            ),
+          };
+        }
+        throw Object.assign(new Error("No output generated. Check the stream for errors."), {
+          name: "AI_NoOutputGeneratedError",
+        });
+      },
+    });
+    const unusedFallback = new MockLanguageModelV4({
+      doStream: async () => {
+        fallbackCalls++;
+        return { stream: makeTextStream(["Should not run"]) };
+      },
+    });
+
+    const noOutTurn = await runGenieTurn({
+      userId: u.userId,
+      message: "swap to another dish",
+      mcpUrl,
+      deps: deps(),
+      model: primaryNoOutput,
+      fallbackModel: unusedFallback,
+    });
+    expect(primaryCalls).toBe(2); // step 1 tool call + step 2 empty error (no retry!)
+    expect(fallbackCalls).toBe(0);
+    expect(noOutTurn.assistantText).toContain("add_to_cart");
+    expect((await getCart(u.userId, deps())).items).toHaveLength(1);
+
+    // 2. Primary fails BEFORE any text or tool call -> fallback runs and succeeds!
+    const failingPrimary = new MockLanguageModelV4({
+      doStream: async () => {
+        throw Object.assign(new Error("503 overloaded"), { statusCode: 503 });
+      },
+    });
+    let fbRan = false;
+    const goodFallback = new MockLanguageModelV4({
+      doStream: async () => {
+        fbRan = true;
+        return { stream: makeTextStream(["Recovered via fallback."]) };
+      },
+    });
+    const fbTurn = await runGenieTurn({
+      userId: u.userId,
+      chatId: noOutTurn.chatId,
+      message: "hello there",
+      mcpUrl,
+      deps: deps(),
+      model: failingPrimary,
+      fallbackModel: goodFallback,
+    });
+    expect(fbRan).toBe(true);
+    expect(fbTurn.assistantText).toBe("Recovered via fallback.");
+
+    // 3. Primary fails with non-NoOutput error AFTER a tool call -> fallback must NOT run
+    let fbAfterToolRan = false;
+    let pStep = 0;
+    const failAfterTool = new MockLanguageModelV4({
+      doStream: async () => {
+        pStep++;
+        if (pStep === 1) {
+          return {
+            stream: makeToolCallStream(
+              "ft1",
+              "view_cart",
+              "{}",
+            ),
+          };
+        }
+        throw new Error("Mid-stream failure after tool");
+      },
+    });
+    const fbAfterTool = new MockLanguageModelV4({
+      doStream: async () => {
+        fbAfterToolRan = true;
+        return { stream: makeTextStream(["Should never run"]) };
+      },
+    });
+    const afterToolRes = await runGenieTurn({
+      userId: u.userId,
+      chatId: noOutTurn.chatId,
+      message: "check my cart",
+      mcpUrl,
+      deps: deps(),
+      model: failAfterTool,
+      fallbackModel: fbAfterTool,
+    });
+    expect(fbAfterToolRan).toBe(false);
+    expect(afterToolRes.toolTrace.map((t) => t.name)).toEqual(["view_cart"]);
+    expect(afterToolRes.assistantText).toContain("view_cart");
+  });
 });

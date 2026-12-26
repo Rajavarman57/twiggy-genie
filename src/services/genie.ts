@@ -27,7 +27,12 @@ import {
   parseUserMessage,
 } from "@/domain/parser";
 import { checkDish, effectiveConstraints } from "@/domain/policy";
-import { createLanguageModel, withLlmRetry } from "@/lib/llm";
+import {
+  createFallbackLanguageModel,
+  createLanguageModel,
+  isNoOutputError,
+  withLlmRetry,
+} from "@/lib/llm";
 import { createShortLivedMcpToken, revokeMcpToken } from "./auth";
 import { getCart } from "./cart";
 import { resolveDb, resolveNow, type ServiceDeps } from "./deps";
@@ -94,6 +99,7 @@ export interface GenieTurnOptions {
   mcpUrl: string;
   deps?: ServiceDeps;
   model?: LanguageModel;
+  fallbackModel?: LanguageModel | null;
   onEvent?: (event: GenieStreamEvent) => void;
   /** Optional custom fetch passed to StreamableHTTPClientTransport (for tests). */
   mcpFetch?: typeof fetch;
@@ -682,6 +688,26 @@ export async function runGenieTurn(options: GenieTurnOptions): Promise<GenieTurn
     .join("\n");
 
   const model = options.model ?? createLanguageModel();
+  const fallbackModel =
+    options.fallbackModel !== undefined
+      ? options.fallbackModel
+      : options.model
+        ? null
+        : createFallbackLanguageModel();
+
+  function buildReplyFromToolResults(
+    trace: ToolTraceEntry[],
+    pending: PendingConfirmationState | null,
+  ): string {
+    if (pending) {
+      return `Preview ready for ₹${pending.preview.total} (ETA ${pending.preview.eta_minutes}m). Reply "yes" or click Confirm to place your order.`;
+    }
+    if (trace.length > 0) {
+      const summaries = trace.map((t) => `${t.name}: ${t.summary}`).join(" | ");
+      return `Done checking your request. ${summaries}`;
+    }
+    return "I checked your request, please let me know how you would like to proceed.";
+  }
 
   await withMcpClient(userId, mcpUrl, deps, mcpFetch, async (client) => {
     const { tools: mcpTools } = await client.listTools();
@@ -781,40 +807,75 @@ export async function runGenieTurn(options: GenieTurnOptions): Promise<GenieTurn
       });
     }
 
-    await withLlmRetry(async () => {
-      const stream = streamText({
-        model,
-        system: systemPrompt,
-        messages,
-        tools,
-        stopWhen: stepCountIs(MAX_AGENT_STEPS),
-      });
+    let hasEmittedText = false;
 
-      let streamed = "";
-      for await (const delta of stream.textStream) {
-        if (delta) {
-          streamed += delta;
-          onEvent?.({ type: "text", delta });
-        }
+    const runModel = async (activeModel: LanguageModel): Promise<void> => {
+      await withLlmRetry(
+        async () => {
+          const toolsBefore = toolTrace.length;
+          let streamed = "";
+          try {
+            const stream = streamText({
+              model: activeModel,
+              system: systemPrompt,
+              messages,
+              tools,
+              stopWhen: stepCountIs(MAX_AGENT_STEPS),
+            });
+
+            for await (const delta of stream.textStream) {
+              if (delta) {
+                hasEmittedText = true;
+                streamed += delta;
+                onEvent?.({ type: "text", delta });
+              }
+            }
+
+            const finalUsage = await stream.totalUsage;
+            assistantText =
+              streamed.trim() || buildReplyFromToolResults(toolTrace, newPending);
+
+            if (!streamed.trim()) {
+              hasEmittedText = true;
+              onEvent?.({ type: "text", delta: assistantText });
+            }
+
+            usage = {
+              inputTokens: finalUsage?.inputTokens ?? 0,
+              outputTokens: finalUsage?.outputTokens ?? 0,
+              totalTokens: finalUsage?.totalTokens ?? 0,
+            };
+          } catch (err) {
+            const ranToolThisAttempt = toolTrace.length > toolsBefore;
+            // If the model ended with no text AFTER tool calls ran, NEVER retry
+            // (avoiding duplicate mutations like swap removals). Build the reply
+            // directly from actual tool results.
+            if (isNoOutputError(err) && ranToolThisAttempt) {
+              assistantText = buildReplyFromToolResults(toolTrace, newPending);
+              hasEmittedText = true;
+              onEvent?.({ type: "text", delta: assistantText });
+              return;
+            }
+            throw err;
+          }
+        },
+        {
+          // Never retry after text has streamed or any tool call has already executed
+          canRetry: () => !hasEmittedText && toolTrace.length === 0,
+        },
+      );
+    };
+
+    try {
+      await runModel(model);
+    } catch (primaryErr) {
+      // Fallback ONLY when the primary failed before emitting any text or executing any tool call
+      if (fallbackModel && !hasEmittedText && toolTrace.length === 0) {
+        await runModel(fallbackModel);
+      } else {
+        throw primaryErr;
       }
-
-      const finalUsage = await stream.totalUsage;
-      assistantText =
-        streamed.trim() ||
-        (newPending
-          ? `Preview ready for ₹${newPending.preview.total} (ETA ${newPending.preview.eta_minutes}m). Reply "yes" or click Confirm to place your order.`
-          : "I checked your request, please let me know how you would like to proceed.");
-
-      if (!streamed.trim()) {
-        onEvent?.({ type: "text", delta: assistantText });
-      }
-
-      usage = {
-        inputTokens: finalUsage?.inputTokens ?? 0,
-        outputTokens: finalUsage?.outputTokens ?? 0,
-        totalTokens: finalUsage?.totalTokens ?? 0,
-      };
-    });
+    }
   });
 
   await saveMessage(userId, chatId, "assistant", assistantText, toolTrace, deps);

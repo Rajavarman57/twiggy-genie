@@ -16,8 +16,19 @@ function cleanEnvValue(raw: string | undefined): string {
   return raw.split("#")[0]?.trim() ?? "";
 }
 
+function parseProvider(raw: string): LlmProvider {
+  const lower = raw.toLowerCase();
+  if (lower !== "google" && lower !== "groq" && lower !== "openrouter") {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      `Unsupported LLM_PROVIDER "${raw || "(empty)"}". Expected google, groq, or openrouter.`,
+    );
+  }
+  return lower;
+}
+
 export function getLlmConfig(): LlmConfig {
-  const rawProvider = cleanEnvValue(process.env.LLM_PROVIDER).toLowerCase();
+  const rawProvider = cleanEnvValue(process.env.LLM_PROVIDER);
   const model = cleanEnvValue(process.env.LLM_MODEL);
   const apiKey = cleanEnvValue(process.env.LLM_API_KEY);
 
@@ -33,18 +44,19 @@ export function getLlmConfig(): LlmConfig {
       "LLM_MODEL is not configured. Please set LLM_MODEL.",
     );
   }
-  if (
-    rawProvider !== "google" &&
-    rawProvider !== "groq" &&
-    rawProvider !== "openrouter"
-  ) {
-    throw new DomainError(
-      "VALIDATION_ERROR",
-      `Unsupported LLM_PROVIDER "${rawProvider || "(empty)"}". Expected google, groq, or openrouter.`,
-    );
-  }
 
-  return { provider: rawProvider, model, apiKey };
+  return { provider: parseProvider(rawProvider), model, apiKey };
+}
+
+export function getFallbackLlmConfig(): LlmConfig | null {
+  const rawProvider = cleanEnvValue(process.env.LLM_FALLBACK_PROVIDER);
+  const model = cleanEnvValue(process.env.LLM_FALLBACK_MODEL);
+  const apiKey = cleanEnvValue(process.env.LLM_FALLBACK_API_KEY);
+
+  if (!rawProvider || !model || !apiKey) {
+    return null;
+  }
+  return { provider: parseProvider(rawProvider), model, apiKey };
 }
 
 export function createLanguageModel(config?: LlmConfig): LanguageModel {
@@ -70,6 +82,12 @@ export function createLanguageModel(config?: LlmConfig): LanguageModel {
   return openrouter(cfg.model);
 }
 
+export function createFallbackLanguageModel(): LanguageModel | null {
+  const cfg = getFallbackLlmConfig();
+  if (!cfg) return null;
+  return createLanguageModel(cfg);
+}
+
 export function isRateLimitOrTransientError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const e = err as { statusCode?: number; status?: number; message?: string };
@@ -88,9 +106,23 @@ export function isRateLimitOrTransientError(err: unknown): boolean {
   );
 }
 
+export function isNoOutputError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: string; message?: string };
+  return (
+    e.name === "AI_NoOutputGeneratedError" ||
+    e.name === "NoOutputGeneratedError" ||
+    (e.message ?? "").toLowerCase().includes("no output generated")
+  );
+}
+
 export async function withLlmRetry<T>(
   fn: () => Promise<T>,
-  options?: { maxAttempts?: number; baseDelayMs?: number },
+  options?: {
+    maxAttempts?: number;
+    baseDelayMs?: number;
+    canRetry?: (err: unknown) => boolean;
+  },
 ): Promise<T> {
   const maxAttempts = options?.maxAttempts ?? 3;
   const baseDelayMs = options?.baseDelayMs ?? 1000;
@@ -101,7 +133,12 @@ export async function withLlmRetry<T>(
       return await fn();
     } catch (err) {
       lastError = err;
-      if (!isRateLimitOrTransientError(err) || attempt === maxAttempts) {
+      const allowedByCaller = options?.canRetry ? options.canRetry(err) : true;
+      if (
+        !allowedByCaller ||
+        !isRateLimitOrTransientError(err) ||
+        attempt === maxAttempts
+      ) {
         break;
       }
       const jitter = Math.floor(Math.random() * 250);
