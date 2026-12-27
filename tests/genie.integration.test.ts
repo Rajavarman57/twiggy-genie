@@ -666,4 +666,59 @@ describe("Genie agent integration (mocked LLM + real MCP)", { timeout: 60_000 },
     expect(afterToolRes.toolTrace.map((t) => t.name)).toEqual(["view_cart"]);
     expect(afterToolRes.assistantText).toContain("view_cart");
   });
+
+  it("builds a useful dish list (with prices) when stream ends empty after search_restaurants only", async () => {
+    const u = await makeUser({ city: "Bengaluru", diet: "veg", allergens: [] });
+
+    // Non-empty search followed by empty stream
+    let s1 = 0;
+    const searchWithMatchesEmptyText = new MockLanguageModelV4({
+      doStream: async () => {
+        s1++;
+        if (s1 === 1) {
+          return {
+            stream: makeToolCallStream("sr1", "search_restaurants", "{}"),
+          };
+        }
+        return { stream: makeTextStream([]) };
+      },
+    });
+    const resMatches = await runGenieTurn({
+      userId: u.userId,
+      message: "show me veg food",
+      mcpUrl,
+      deps: deps(),
+      model: searchWithMatchesEmptyText,
+    });
+    expect(resMatches.assistantText).toContain("₹");
+    expect(resMatches.assistantText.toLowerCase()).toContain("which dish");
+    expect(resMatches.assistantText).not.toContain("Done checking your request");
+
+    // Empty search followed by empty stream
+    let s2 = 0;
+    const searchEmptyNoText = new MockLanguageModelV4({
+      doStream: async () => {
+        s2++;
+        if (s2 === 1) {
+          return {
+            stream: makeToolCallStream(
+              "sr2",
+              "search_restaurants",
+              JSON.stringify({ query: "NonExistentDishXYZ999" }),
+            ),
+          };
+        }
+        return { stream: makeTextStream([]) };
+      },
+    });
+    const resEmpty = await runGenieTurn({
+      userId: u.userId,
+      chatId: resMatches.chatId,
+      message: "find NonExistentDishXYZ999",
+      mcpUrl,
+      deps: deps(),
+      model: searchEmptyNoText,
+    });
+    expect(resEmpty.assistantText.toLowerCase()).toContain("no open matching");
+  });
 });

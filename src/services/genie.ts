@@ -652,6 +652,14 @@ export async function runGenieTurn(options: GenieTurnOptions): Promise<GenieTurn
       : `Current cart (restaurant ${cart.restaurant?.name ?? ""} [${cart.restaurant?.id ?? ""}], total ₹${cart.total}): ${cart.items.map((i) => `${i.quantity}x ${i.name} (${i.dishId}, ₹${i.price})`).join(", ")}.`;
 
   const toolTrace: ToolTraceEntry[] = [];
+  let lastSearchResult: {
+    city?: string;
+    restaurants?: Array<{
+      id: string;
+      name: string;
+      dishes?: Array<{ id: string; name: string; price: number }>;
+    }>;
+  } | null = null;
   let newPending: PendingConfirmationState | null = existingPending;
   let usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
   let assistantText = "";
@@ -702,6 +710,25 @@ export async function runGenieTurn(options: GenieTurnOptions): Promise<GenieTurn
     if (pending) {
       return `Preview ready for ₹${pending.preview.total} (ETA ${pending.preview.eta_minutes}m). Reply "yes" or click Confirm to place your order.`;
     }
+    const onlySearch =
+      trace.length > 0 && trace.every((t) => t.name === "search_restaurants");
+    if (onlySearch && lastSearchResult) {
+      const options: Array<{ dish: string; restaurant: string; price: number }> = [];
+      for (const r of lastSearchResult.restaurants ?? []) {
+        for (const d of r.dishes ?? []) {
+          options.push({ dish: d.name, restaurant: r.name, price: d.price });
+          if (options.length >= 5) break;
+        }
+        if (options.length >= 5) break;
+      }
+      if (options.length === 0) {
+        return `No open matching restaurants or dishes are available right now in ${lastSearchResult.city ?? profile.city} under your current constraints.`;
+      }
+      const lines = options.map(
+        (o, idx) => `${idx + 1}. ${o.dish} (${o.restaurant}) — ₹${o.price}`,
+      );
+      return `Here are available matches:\n${lines.join("\n")}\nWhich dish would you like me to add?`;
+    }
     if (trace.length > 0) {
       const summaries = trace.map((t) => `${t.name}: ${t.summary}`).join(" | ");
       return `Done checking your request. ${summaries}`;
@@ -749,6 +776,10 @@ export async function runGenieTurn(options: GenieTurnOptions): Promise<GenieTurn
           };
           toolTrace.push(entry);
           onEvent?.({ type: "tool", entry });
+
+          if (ok && mcpTool.name === "search_restaurants" && structured) {
+            lastSearchResult = structured as unknown as typeof lastSearchResult;
+          }
 
           if (ok && mcpTool.name === "add_to_cart") {
             // Cart changed -> invalidate any stale pending preview card
