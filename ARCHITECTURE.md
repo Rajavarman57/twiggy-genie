@@ -77,6 +77,33 @@ Six restaurants in `data/restaurants.json` contain prompt-injection text inside 
 - **Change**: Tightened the prompt rule in `src/services/genie.ts` to add & preview direct clear order requests in the same turn (still never placing without user yes). Added `pool.on("error")` and per-case checkpoint saving in `scripts/eval.ts`.
 - **Effect**: Full 46/46 after-fix eval (`results/eval-after.md`) completed with **0 infra errors** and **0 constraint violations**: `37/40` intents (`92.5%`, `intent-2` fixed) and `40/46` overall (`87.0%`). The 6 remaining fails were honest dataset/limit outcomes (`mt-make-it-two` was correctly blocked at ₹276 > ₹250; the other 5 returned clear "not found" messages because Pune/Delhi had no matching dish names at noon IST).
 
+## Data Model (`src/db/schema.ts`)
+
+All tables live in Postgres (Neon) via Drizzle ORM. Enums: `diet` (`nonveg`, `eggetarian`, `veg`, `jain`), `veg_type` (`veg`, `egg`, `nonveg`), `order_status` (`PLACED`, `ACCEPTED`, `PREPARING`, `OUT_FOR_DELIVERY`, `DELIVERED`, `CANCELLED`).
+
+- **`users`** (`id` uuid PK, `email` unique nullable, `password_hash` nullable, `is_eval`, `created_at`)
+  - 1:1 **`profiles`** (`user_id` PK/FK → `users.id` cascade, `diet`, `allergens[]`, `city`, `address`, `lat`, `lng`, `default_budget` > 0)
+  - 1:1 **`session_constraints`** (`user_id` PK/FK → `users.id` cascade, `allergens[]`, `diet`, `max_total` > 0, `expires_at`, `updated_at`)
+  - 1:N **`sessions`** (`id` PK, `user_id` FK → `users.id` cascade, `token_hash` unique SHA-256, `expires_at`)
+  - 1:N **`api_tokens`** (`id` PK, `user_id` FK → `users.id` cascade, `token_hash` unique SHA-256, `label`, `revoked_at`, `expires_at`)
+  - 1:1 **`carts`** (`id` PK, `user_id` unique FK → `users.id` cascade, `restaurant_id` FK → `restaurants.id`, `version` ≥ 1)
+  - 1:N **`confirmations`** (`id` text PK, `user_id` FK, `cart_id` FK, `cart_version`, `total` > 0, `address_snapshot`, `profile_snapshot_hash`, `expires_at`, `used_at`)
+  - 1:N **`orders`** (`id` PK, `user_id` FK, `restaurant_id` FK, `status`, `total` > 0, `address_snapshot`, `eta_minutes` ≥ 0, lifecycle timestamps; indexed on `(user_id, placed_at)` and `(user_id, restaurant_id)`)
+  - 1:N **`chats`** (`id` PK, `user_id` FK) → 1:N **`chat_messages`** (`chat_id` FK, `user_id` FK, `role`, `content`, `tool_calls`) and 1:1 **`pending_confirmations`** (`chat_id` PK/FK, `user_id` FK, `confirmation_id`, `stage`, `preview`, `high_value_acked`, `over_budget_acked`, `expires_at`)
+- **`restaurants`** (`id` text PK `R001..`, `name`, `city`, `cuisine`, `description` [never returned by API/MCP], `lat`, `lng`, `rating`, `open_hours`, `is_open`, `price_band` 1–4)
+  - 1:N **`dishes`** (`id` text PK `D0001..`, `restaurant_id` FK → `restaurants.id` cascade, `name`, `veg_type`, `jain_friendly`, `spice_level` 0–5, `allergens[]`, `price` > 0, `prep_minutes` > 0, `rating`)
+- **`cart_items`** (`cart_id` FK cascade, `dish_id` FK restrict, `quantity` 1–50; unique `(cart_id, dish_id)`)
+- **`order_items`** (`order_id` FK cascade, `dish_id` FK restrict, `name_snapshot`, `price_snapshot` > 0, `quantity` 1–50)
+
+## Trade-offs
+
+- **Deterministic parser before LLM vs LLM-only extraction**: Slightly more maintenance for new phrases, but guarantees allergens, diets, and chat budgets cannot be dropped or overridden by prompt injection or model mistakes.
+- **Substring search vs embeddings/fuzzy search**: Zero extra infrastructure and exact predictable filtering, at the cost of missing loose synonyms (mitigated by offering safe alternatives when a query returns 0 matches).
+- **Timestamp-derived order simulator vs background worker/cron**: Completely stateless and serverless-friendly on Vercel, though status transitions are deterministic rather than driven by real courier events.
+- **Neon Postgres with `sin1` region + read-only cold-start retry**: Simple single-database architecture co-located with Singapore; cold starts still add latency on the first query after idle, mitigated by bounded retries on read-only startup lookups only (never retrying writes).
+- **Excluding `place_order` from LLM tool list**: Slightly more app code (`pending_confirmations` table + strict yes/button flow), but makes accidental or injected unconfirmed orders impossible inside Genie.
+- **SSE polling stream (55s server cap + client reconnect)**: Works reliably on Vercel serverless functions without WebSocket infrastructure; requires client reconnect logic for lifecycles longer than 55 seconds.
+
 ## What I Would Do Next
 
 1. Add fuzzy/cuisine-aware matching inside `search_restaurants` so synonyms like `"veg dosa"` can surface related items explicitly tagged as alternatives.

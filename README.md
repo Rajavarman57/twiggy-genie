@@ -39,6 +39,39 @@ Open `http://localhost:3000`.
 | `LLM_INPUT_PRICE_PER_1M` | No | Input token price (USD / 1M) for `npm run eval` cost reporting |
 | `LLM_OUTPUT_PRICE_PER_1M` | No | Output token price (USD / 1M) for `npm run eval` cost reporting |
 
+## Test Logins
+
+Two throwaway demo accounts created via normal signup on the live site (login verified on both; passwords used nowhere else):
+
+| Profile | Email | Password | City | Diet | Allergens | Default Budget |
+| --- | --- | --- | --- | --- | --- | --- |
+| Veg + peanut allergy | `twiggy-demo-veg@example.com` | `TwiggyDemoVeg!2026` | Bengaluru | `veg` | `peanut` | ₹500 |
+| Non-veg | `twiggy-demo-nonveg@example.com` | `TwiggyDemoNonVeg!2026` | Bengaluru | `nonveg` | none | ₹800 |
+
+## Feature Status
+
+| Item | Requirement | Status | Notes |
+| --- | --- | --- | --- |
+| M1 | Auth & profile (signup/login, address, diet, allergens, budget, user isolation) | Working | Verified live (`auth_signup_profile_logout_login_and_401s`, `user_b_isolation`) |
+| M2 | Commerce API (search filters, ETA formula, menus, carts, order lifecycle, closed restaurants) | Working | Verified live (`search_filters_strict`, `full_order_flow_to_delivered`, `cancel_early_and_after_out_for_delivery`) |
+| M3 | MCP server (`/mcp`, 8 tools with input/output schemas, per-user bearer auth, confirmation ID) | Working | Verified with real `@modelcontextprotocol/client` & Inspector CLI |
+| M4 | Genie agent (natural language on MCP tools, multi-turn edits, clarify, preview + `"yes"`) | Partial | Preview-before-yes & `"make it two"` work live; empty-stream swap fix (`dae15b6`) & strict `chat_5` test (`81962d4`) committed locally, awaiting push/deploy |
+| M5 | Guardrails in code (allergens, diet, >₹2000 ask again, prompt injection defense) | Working | Unit, dataset (3,000 dishes), MCP & live injection sweep (6 restaurants, 0 leaks) |
+| M6 | Evals (≥25 intents, success, violations, tool calls, latency, cost in README) | Working | 46/46 cases (40 intents + 6 multi-turn) at commit `98ba325` (`results/eval-v2.md`); 0 violations |
+| G1 | Streaming replies with readable tool-call trace | Working | `streamText` SSE + collapsible trace in `/chat` |
+| G2 | Preference memory from past orders (`"your usual"`) | Working | Policy-filtered `getUsualDishes()` tested in `tests/genie.integration.test.ts` |
+| G3 | Live order tracking pushed into the chat (SSE) | Partial | Implemented in `/chat` + `/orders` reconnect (commit `9ae7439`); awaiting push/deploy |
+| Bonus | Hinglish (typed Roman script) | Working | Verified live with `"kuch teekha chahiye 300 ke andar"` → `maxTotal=300`, `₹184` preview in Hinglish |
+| Bonus | Voice ordering (speech in / speech out) | Not verified | Experimental Web Speech API (`en-IN`, transcript only); not claimed as a verified bonus |
+| Bonus | Group orders (shared link) | Not built | — |
+| Bonus | Time-of-day or weather suggestions | Not built | — |
+
+## AI Usage Log
+
+- **Code generation**: Google Antigravity generated the implementation from step-by-step prompts drafted with Claude.
+- **What the author did directly**: Created and managed accounts (GitHub, Vercel, Neon Postgres, LLM API keys), configured environment variables and deployments, provided the dataset, reviewed reports, and performed manual testing/acceptance decisions.
+- **How output was verified**: Every change was verified with `tsc --noEmit`, ESLint, Vitest unit/dataset/integration tests (real `TEST_DATABASE_URL`, real MCP client, mocked LLM), Next.js production builds, live HTTP + MCP Layer 1 tests (`npm run test:live`), targeted live LLM probes, and git secret scans.
+
 ## Test Bearer Token & MCP Client Connection
 
 Create an isolated eval user + bearer token:
