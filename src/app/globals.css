@@ -327,6 +327,8 @@ textarea {
   border-top: 1px solid var(--border);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.76rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .chat-input-bar {
@@ -336,6 +338,11 @@ textarea {
   display: flex;
   gap: 0.5rem;
   align-items: center;
+}
+
+.chat-input-bar .input {
+  flex: 1;
+  min-width: 0;
 }
 
 .confirm-card {

@@ -55,12 +55,12 @@ Two throwaway demo accounts created via normal signup on the live site (login ve
 | M1 | Auth & profile (signup/login, address, diet, allergens, budget, user isolation) | Working | Verified live (`auth_signup_profile_logout_login_and_401s`, `user_b_isolation`) |
 | M2 | Commerce API (search filters, ETA formula, menus, carts, order lifecycle, closed restaurants) | Working | Verified live (`search_filters_strict`, `full_order_flow_to_delivered`, `cancel_early_and_after_out_for_delivery`) |
 | M3 | MCP server (`/mcp`, 8 tools with input/output schemas, per-user bearer auth, confirmation ID) | Working | Verified with real `@modelcontextprotocol/client` & Inspector CLI |
-| M4 | Genie agent (natural language on MCP tools, multi-turn edits, clarify, preview + `"yes"`) | Partial | Preview-before-yes & `"make it two"` work live; empty-stream swap fix (`dae15b6`) & strict `chat_5` test (`81962d4`) committed locally, awaiting push/deploy |
+| M4 | Genie agent (natural language on MCP tools, multi-turn edits, clarify, preview + `"yes"`) | Partial | Preview-before-yes, `"make it two"`, & Hinglish verified live; empty-stream swap fix (`dae15b6`) & strict `chat_5` (`81962d4`) are deployed on `origin/main` (swap & `chat_5` live re-verification pending manual check) |
 | M5 | Guardrails in code (allergens, diet, >₹2000 ask again, prompt injection defense) | Working | Unit, dataset (3,000 dishes), MCP & live injection sweep (6 restaurants, 0 leaks) |
 | M6 | Evals (≥25 intents, success, violations, tool calls, latency, cost in README) | Working | 46/46 cases (40 intents + 6 multi-turn) at commit `98ba325` (`results/eval-v2.md`); 0 violations |
 | G1 | Streaming replies with readable tool-call trace | Working | `streamText` SSE + collapsible trace in `/chat` |
 | G2 | Preference memory from past orders (`"your usual"`) | Working | Policy-filtered `getUsualDishes()` tested in `tests/genie.integration.test.ts` |
-| G3 | Live order tracking pushed into the chat (SSE) | Partial | Implemented in `/chat` + `/orders` reconnect (commit `9ae7439`); awaiting push/deploy |
+| G3 | Live order tracking pushed into the chat (SSE) | Partial | Code deployed on `origin/main` (`9ae7439`: `/chat` SSE subscription + `/orders` reconnect); live browser UI verification pending manual check |
 | Bonus | Hinglish (typed Roman script) | Working | Verified live with `"kuch teekha chahiye 300 ke andar"` → `maxTotal=300`, `₹184` preview in Hinglish |
 | Bonus | Voice ordering (speech in / speech out) | Not verified | Experimental Web Speech API (`en-IN`, transcript only); not claimed as a verified bonus |
 | Bonus | Group orders (shared link) | Not built | — |
