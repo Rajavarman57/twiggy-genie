@@ -30,6 +30,9 @@ Open `http://localhost:3000`.
 | `LLM_PROVIDER` | Yes | `google`, `groq`, or `openrouter` |
 | `LLM_MODEL` | Yes | Model id supporting tool calling (evaluated with `gemini-3.5-flash-lite`) |
 | `LLM_API_KEY` | Yes | API key for the chosen provider |
+| `LLM_FALLBACK_PROVIDER` | No | Optional fallback provider (`google`, `groq`, or `openrouter`), used only if primary fails before any text or tool call |
+| `LLM_FALLBACK_MODEL` | No | Optional fallback model id |
+| `LLM_FALLBACK_API_KEY` | No | Optional fallback API key |
 | `APP_BASE_URL` | Optional | Public origin used by Genie server routes to reach `/mcp` (e.g. `https://twiggy-genie-gamma-wheat.vercel.app`; falls back to incoming request origin when unset) |
 | `SIM_STEP_SECONDS` | No | Seconds per order-status transition (default `30`) |
 | `FIXED_NOW` | Tests/evals only | ISO timestamp override for deterministic hours/tests (never set in production) |
@@ -78,7 +81,8 @@ Why the 5 non-passing cases in `v2` failed:
 - **Opening hours**: Enforced strictly in `Asia/Kolkata` (IST), supporting overnight ranges (e.g. `18:00-02:00`).
 - **Pricing**: `total = sum(price * quantity)` with no taxes or delivery fees. Quantity per line: 1–50.
 - **Confirmation**: Single-use, 10-minute TTL, bound to user, cart version, total, and profile snapshot hash.
-- **Bonus features**: Browser Web Speech API voice input (populates transcript only; never bypasses Confirm) and optional spoken replies (gracefully hidden if unsupported); Hinglish responses when the user writes Hinglish.
+- **Hinglish (verified live)**: Typed Hinglish requests (e.g. `"kuch teekha chahiye 300 ke andar"`) are parsed deterministically (`maxTotal=300`) and answered in Roman-script Hinglish with real tool calls (`search_restaurants` → `add_to_cart` → `preview_order` ₹184).
+- **Voice input / spoken replies (experimental, not verified)**: Uses the browser Web Speech API (`en-IN`, Roman script; transcript only, never auto-confirms). Not claimed as a verified bonus.
 
 ## Limitations
 
