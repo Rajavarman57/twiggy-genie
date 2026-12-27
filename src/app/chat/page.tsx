@@ -165,56 +165,119 @@ export default function ChatPage() {
     const win = window as unknown as {
       SpeechRecognition?: new () => {
         lang: string;
+        continuous: boolean;
         interimResults: boolean;
-        onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
+        maxAlternatives: number;
+        onresult:
+          | ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void)
+          | null;
+        onerror: ((e: { error?: string }) => void) | null;
         onend: (() => void) | null;
         start: () => void;
         stop: () => void;
+        abort?: () => void;
       };
       webkitSpeechRecognition?: new () => {
         lang: string;
+        continuous: boolean;
         interimResults: boolean;
-        onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
+        maxAlternatives: number;
+        onresult:
+          | ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void)
+          | null;
+        onerror: ((e: { error?: string }) => void) | null;
         onend: (() => void) | null;
         start: () => void;
         stop: () => void;
+        abort?: () => void;
       };
     };
     const Recognition = win.SpeechRecognition ?? win.webkitSpeechRecognition;
     if (Recognition) {
       setVoiceSupported(true);
       const rec = new Recognition();
+      // Keep en-IN so Hinglish is transcribed in Roman script (parser does not read Devanagari).
       rec.lang = "en-IN";
+      rec.continuous = false;
       rec.interimResults = false;
+      rec.maxAlternatives = 1;
       rec.onresult = (ev) => {
-        const transcript = ev.results[0]?.[0]?.transcript?.trim() ?? "";
+        const parts: string[] = [];
+        for (let i = 0; i < ev.results.length; i++) {
+          const piece = ev.results[i]?.[0]?.transcript?.trim();
+          if (piece) parts.push(piece);
+        }
+        const transcript = parts.join(" ").trim();
         // Always populate the text input so a spoken "yes" shows the transcript
         // and still requires the user to click Confirm (never auto-places).
-        if (transcript) setInput(transcript);
+        if (transcript) {
+          setError(null);
+          setInput(transcript);
+        } else {
+          setError("No speech detected. Please speak clearly and try again.");
+        }
       };
-      rec.onerror = () => setListening(false);
+      rec.onerror = (ev) => {
+        setListening(false);
+        const code = ev?.error ?? "";
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          setError(
+            "Microphone permission denied. Please allow mic access in your browser settings and try again.",
+          );
+        } else if (code === "no-speech") {
+          setError("No speech detected. Please try speaking again.");
+        } else if (code === "network") {
+          setError(
+            "Voice recognition network error. Check your internet connection or type your message instead.",
+          );
+        } else if (code === "audio-capture") {
+          setError(
+            "No microphone found. Please connect a microphone or type your message.",
+          );
+        } else if (code && code !== "aborted") {
+          setError(`Voice input error (${code}). Please type your message instead.`);
+        }
+      };
       rec.onend = () => setListening(false);
       recognitionRef.current = rec;
+    } else {
+      setVoiceSupported(false);
     }
     if (typeof window.speechSynthesis !== "undefined") {
       setTtsSupported(true);
     }
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore cleanup stop errors
+      }
+    };
   }, []);
 
   function toggleVoiceInput() {
+    if (!voiceSupported || !recognitionRef.current) {
+      setError(
+        "Voice input is not supported in this browser. Please use Chrome or Edge, or type your message.",
+      );
+      return;
+    }
     const rec = recognitionRef.current;
-    if (!rec) return;
     if (listening) {
-      rec.stop();
+      try {
+        rec.stop();
+      } catch {
+        // Ignore stop error
+      }
       setListening(false);
     } else {
+      setError(null);
       setListening(true);
       try {
         rec.start();
       } catch {
         setListening(false);
+        setError("Could not start voice input. Please try again or type your message.");
       }
     }
   }
@@ -599,18 +662,28 @@ export default function ChatPage() {
           )}
 
           <form className="chat-input-bar" onSubmit={onSubmit}>
-            {voiceSupported && (
-              <button
-                type="button"
-                className={`btn btn-sm ${listening ? "btn-danger" : "btn-secondary"}`}
-                onClick={toggleVoiceInput}
-                disabled={sending || confirming}
-                title={listening ? "Stop listening" : "Voice input"}
-                aria-label={listening ? "Stop listening" : "Voice input"}
-              >
-                {listening ? <MicOff size={16} /> : <Mic size={16} />}
-              </button>
-            )}
+            <button
+              type="button"
+              className={`btn btn-sm ${listening ? "btn-danger" : "btn-secondary"}`}
+              onClick={toggleVoiceInput}
+              disabled={sending || confirming}
+              title={
+                !voiceSupported
+                  ? "Voice input not supported in this browser"
+                  : listening
+                    ? "Stop listening"
+                    : "Voice input (en-IN / Hinglish)"
+              }
+              aria-label={
+                !voiceSupported
+                  ? "Voice input not supported"
+                  : listening
+                    ? "Stop listening"
+                    : "Voice input"
+              }
+            >
+              {listening ? <MicOff size={16} /> : <Mic size={16} />}
+            </button>
             {ttsSupported && (
               <button
                 type="button"
